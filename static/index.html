@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic RAG Assistant</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #181b25; --border: #2a2f3e;
+    --text: #e6e9f0; --muted: #8b93a7; --accent: #6c8cff; --accent-2: #22c58b;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: "Segoe UI", system-ui, sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    padding: 14px 22px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 17px; font-weight: 600; }
+  header .status { color: var(--muted); font-size: 13px; margin-left: auto; }
+  main { flex: 1; overflow-y: auto; padding: 22px; max-width: 900px; width: 100%; margin: 0 auto; }
+  .msg { margin-bottom: 16px; line-height: 1.55; white-space: pre-wrap; }
+  .msg.user { color: var(--accent); }
+  .msg.user::before { content: "you  "; color: var(--muted); font-size: 12px; }
+  .msg.bot { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .trace { font-size: 12.5px; color: var(--muted); margin: 6px 0 10px; }
+  .trace span { display: inline-block; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 20px; padding: 2px 10px; margin: 2px 4px 2px 0; }
+  .sources { margin-top: 10px; font-size: 12.5px; color: var(--accent-2); }
+  form { display: flex; gap: 10px; padding: 16px 22px; border-top: 1px solid var(--border);
+    max-width: 900px; width: 100%; margin: 0 auto; }
+  input[type=text] {
+    flex: 1; background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); padding: 12px 14px; font-size: 15px; outline: none;
+  }
+  input[type=text]:focus { border-color: var(--accent); }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 0 22px; font-size: 15px; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: wait; }
+  .upload { font-size: 13px; color: var(--muted); cursor: pointer; }
+  .upload input { display: none; }
+  .upload:hover { color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <h1>📚 Agentic RAG Assistant</h1>
+  <label class="upload">📄 Upload document<input type="file" id="file" accept=".pdf,.md,.txt,.markdown"></label>
+  <span class="status" id="status">loading…</span>
+</header>
+<main id="chat"></main>
+<form id="form">
+  <input type="text" id="q" placeholder="Ask a question about your documents…" autocomplete="off">
+  <button id="send" type="submit">Ask</button>
+</form>
+<script>
+const chat = document.getElementById("chat");
+const form = document.getElementById("form");
+const q = document.getElementById("q");
+const send = document.getElementById("send");
+const statusEl = document.getElementById("status");
+
+async function refreshStatus() {
+  try {
+    const r = await fetch("/health").then(r => r.json());
+    statusEl.textContent = r.chunks_indexed + " chunks indexed";
+  } catch { statusEl.textContent = "server offline"; }
+}
+refreshStatus();
+
+function addEl(html, cls) {
+  const div = document.createElement("div");
+  div.className = cls;
+  div.innerHTML = html;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+const esc = s => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+document.getElementById("file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  statusEl.textContent = "ingesting " + file.name + "…";
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const r = await fetch("/ingest", { method: "POST", body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    addEl("✅ Ingested <b>" + esc(data.file) + "</b> — " + data.chunks_added + " chunks", "msg bot");
+  } catch (err) {
+    addEl("⚠️ " + esc(String(err.message || err)), "msg bot");
+  }
+  refreshStatus();
+  e.target.value = "";
+});
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = q.value.trim();
+  if (!question) return;
+  addEl(esc(question), "msg user");
+  q.value = "";
+  send.disabled = true;
+  const thinking = addEl("thinking…", "msg bot");
+  try {
+    const r = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question })
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    let html = "";
+    if (data.steps.length) {
+      html += '<div class="trace">' + data.steps.map(s =>
+        "<span>🔧 " + esc(s.tool) + "(" + esc(JSON.stringify(s.arguments)) + ")</span>"
+      ).join("") + "</div>";
+    }
+    html += esc(data.answer);
+    if (data.sources.length) {
+      html += '<div class="sources">Sources: ' + data.sources.map(s =>
+        esc(s.source) + (s.page ? " p." + s.page : "")
+      ).join(" · ") + "</div>";
+    }
+    thinking.innerHTML = html;
+  } catch (err) {
+    thinking.innerHTML = "⚠️ " + esc(String(err.message || err));
+  }
+  send.disabled = false;
+  q.focus();
+});
+</script>
+</body>
+</html>
